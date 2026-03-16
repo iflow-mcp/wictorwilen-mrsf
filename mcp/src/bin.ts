@@ -19,46 +19,49 @@ const args = process.argv.slice(2);
 
 function getArg(name: string): string | undefined {
   const idx = args.indexOf(`--${name}`);
-  if (idx === -1) return undefined;
-  return args[idx + 1];
+  return idx !== -1 && idx + 1 < args.length ? args[idx + 1] : undefined;
 }
 
-const transport = getArg("transport") ?? "stdio";
-const port = parseInt(getArg("port") ?? "3001", 10);
+const hasFlag = (name: string): boolean => args.includes(`--${name}`);
 
-// ── Launch ───────────────────────────────────────────────────────────
-const server = createMrsfServer();
+// ── Main ──────────────────────────────────────────────────────────────
+async function main() {
+  const transport = getArg("transport") ?? "stdio";
+  const port = parseInt(getArg("port") ?? "3001", 10);
 
-if (transport === "stdio") {
-  const stdioTransport = new StdioServerTransport();
-  await server.connect(stdioTransport);
-} else if (transport === "sse") {
-  // SSE transport over HTTP
-  let sseTransport: SSEServerTransport | null = null;
+  const server = createMrsfServer();
 
-  const httpServer = http.createServer(async (req, res) => {
-    const url = new URL(req.url ?? "/", `http://localhost:${port}`);
+  if (transport === "stdio") {
+    // stdio transport
+    const stdioTransport = new StdioServerTransport();
+    await server.connect(stdioTransport);
+  } else if (transport === "sse") {
+    // SSE transport over HTTP
+    let sseTransport: SSEServerTransport | null = null;
 
-    if (url.pathname === "/sse") {
-      sseTransport = new SSEServerTransport("/messages", res);
-      await server.connect(sseTransport);
-    } else if (url.pathname === "/messages" && req.method === "POST") {
-      if (sseTransport) {
+    const handler = async (req: any, res: any) => {
+      const url = new URL(req.url || "", `http://${req.headers.host}`);
+      if (url.pathname === "/sse") {
+        sseTransport = new SSEServerTransport("/messages", res);
+        await server.connect(sseTransport);
+      } else if (sseTransport) {
         await sseTransport.handlePostMessage(req, res);
       } else {
-        res.writeHead(503);
-        res.end("Server not connected");
+        res.writeHead(404).end();
       }
-    } else {
-      res.writeHead(404);
-      res.end("Not found");
-    }
-  });
+    };
 
-  httpServer.listen(port, () => {
-    console.error(`MRSF MCP server (SSE) listening on http://localhost:${port}/sse`);
-  });
-} else {
-  console.error(`Unknown transport: ${transport}. Use 'stdio' or 'sse'.`);
-  process.exit(1);
+    const httpServer = http.createServer(handler);
+    httpServer.listen(port, () => {
+      console.error(`MRSF MCP server (SSE) listening on http://localhost:${port}/sse`);
+    });
+  } else {
+    console.error(`Unknown transport: ${transport}. Use 'stdio' or 'sse'.`);
+    process.exit(1);
+  }
 }
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
